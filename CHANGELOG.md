@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.3.0 — 新增 h3-local-render，novel-storyboard 加本地 H3 首帧档 — 2026-12-18
+
+**新 skill：h3-local-render，把投产包交给本地 ComfyUI 真出图、出视频。**前面的 skill 只交提示词，这一个是执行层：Qwen Image 2.1 出场景、道具、角色设定图和每段首帧（带设定图当参考图），MiniMax H3 只使用首帧（I2VA）出每段视频。
+
+- **命令**：`check`（节点、模型文件、队列）、`sheets`（读 art.json / cast.json 的 `image.sheet`）、`frames`（每段首帧，挂设定图）、`video`（`f1.png` + `prompt.md` → `<段号>/video.mp4`）、`status`
+- **按节点类型改工作流，不按编号**：`workflows/` 带两份 ComfyUI 导出 (API) 模板，换成自己导出的工作流只要节点类型对得上
+- **帧数**：秒数 × 24 向上吸附到 H3 的 17k+5 网格（2 秒 56 帧、3 秒 73 帧、5 秒 124 帧），记账里写明成片该剪到几秒
+- **单卡一个接一个**、已有产物跳过（断点续跑）、固定种子、每次提交记 `render-log.jsonl`
+- 116 项自测，含一个假 ComfyUI 服务器把整条链走一遍
+
+**novel-storyboard：**
+
+- `seed --profile h3-local`：一段一切、单段 ≤ 5 秒；新参数 `maxCutsPerSegment`（默认 0 = 不限，老数据不受影响），段卡门一并检查
+- `export` 的 manifest.json 每段新增 `frames`（每张分镜图的画面提示词 + 该挂的设定图清单）和 `aspectRatio`，执行层只读 manifest 就能出图
+- 自测 349 项
+
 ## 2.2.1 — novel-staging 默认交付 HTML 工具报告 — 2026-10-15
 
 - novel-staging 1.0.1 默认交付可拖动调整站位、坐站和朝向的 `staging-report.html`；JSON 作为工作数据保存，Markdown 按需导出。

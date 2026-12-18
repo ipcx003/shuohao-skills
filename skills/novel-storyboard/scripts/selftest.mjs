@@ -11,6 +11,8 @@ import {
   CAMERA_MOVES,
   DEFAULT_PARAMS,
   exportPack,
+  frameRefs,
+  PROFILES,
   H3_I2VA_LINE,
   SHOT_SIZES,
   computeStats,
@@ -655,6 +657,36 @@ eq(GATE_LOG, '.gates.jsonl', '日志文件名固定');
   eq(pack.missingTotal, 0, '图齐了就没有缺图标注');
   ok(pack.files.some((f) => f.path === 'out/manifest.json'), '--out 改导出目录');
   ok(pack.files.some((f) => f.path === 'out/E01-01/prompt.md'), '段文件夹跟着 --out 走');
+}
+
+// 本地 H3 首帧档：manifest 带每张分镜图的出图材料，执行层只读 manifest
+{
+  const names = { scene: () => '渡船船舱', char: (id) => (id === 'C01' ? '沈知微' : id), prop: () => '旧皮箱' };
+  const pack = exportPack(FIXTURE, SCRIPT, { names });
+  const m = pack.manifest.find((x) => x.segment === 'E01-01');
+  eq(m.frames.length, m.cuts, '每切一份出图材料');
+  eq(m.frames[0].picture, 'E01-01/f1.png', '出图材料对得上 Picture 序');
+  eq(m.frames[0].prompt, FIXTURE.episodes[0].segments[0].cuts[0].frame, '画面提示词原样带上');
+  eq(m.frames[0].refs[0].kind, 'scene', '场景设定图排第一（必挂）');
+  ok(m.frames[0].refs.some((r) => r.file === '沈知微-sheet.png' && r.kind === 'character'), '画内角色按名字挂设定图');
+  ok(m.aspectRatio === '16:9' || m.aspectRatio === '9:16', 'manifest 带画幅');
+}
+{
+  const refs = frameRefs(null, { characters: ['VO', 'C01', 'C01'], props: [] }, {});
+  eq(refs.map((r) => r.name).join(','), 'C01', '画外音不挂图、重复角色只挂一次、没有场景不硬塞');
+}
+// h3-local 参数档：一段一切、≤5 秒
+{
+  const seeded = seedFromScript(SCRIPT, null, '9:16', 'h3-local');
+  eq(seeded.profile, 'h3-local', 'seed 记下参数档');
+  eq(seeded.params.maxCutsPerSegment, 1, 'h3-local 一段一切');
+  eq(seeded.params.maxSegmentSeconds, PROFILES['h3-local'].maxSegmentSeconds, 'h3-local 段长上限写进 params');
+  ok((() => { try { seedFromScript(SCRIPT, null, '9:16', 'nope'); return false; } catch (e) { return /参数档/.test(e.message); } })(), '未知参数档被拒');
+  const doc = clone(FIXTURE);
+  doc.params = { maxCutsPerSegment: 1, maxSegmentSeconds: 15 };
+  const g = gate(doc, 'segment-cap');
+  ok(!g.ok && g.detail.includes('切（上限 1）'), '一段多切在首帧档被拦');
+  eq(gate(FIXTURE, 'segment-cap').ok, true, '默认不限切数，老数据不受影响');
 }
 
 /* ---------------- exportPack（Seedance 投产包） ---------------- */

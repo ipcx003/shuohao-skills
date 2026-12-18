@@ -29,6 +29,16 @@ export const DEFAULT_PARAMS = {
   maxCutSeconds: 5,      // 单个分镜上限——3 秒左右是短剧的呼吸
   maxOnScreen: 3,        // 单个分镜同框人数上限，超了必须带拆解说明
   tolerance: 0.15,       // 每集总时长对剧本目标的容差
+  maxCutsPerSegment: 0,  // 每段最多几切；0 = 不限（多图对齐模式）。只用首帧出视频时设 1
+};
+
+/**
+ * 参数档：按视频后端一次性换一组 params，写进 storyboard.json 顶层 params。
+ * h3-local —— 本地 ComfyUI 跑 H3、只用首帧（I2VA）：一段一切，单段 ≤ 5 秒
+ *            （实测单块超过 5 秒动作开始变形；帧数由执行层吸附到 H3 的 17k+5 网格）。
+ */
+export const PROFILES = {
+  'h3-local': { maxSegmentSeconds: 5, maxCutsPerSegment: 1 },
 };
 
 export function paramsOf(doc) {
@@ -571,6 +581,9 @@ export function gateReport(board, ctx = {}) {
       if (!(total > 0) || total > params.maxSegmentSeconds) {
         bad.segCap.push(`${sid} 共 ${total} 秒`);
       }
+      if (params.maxCutsPerSegment > 0 && cuts.length > params.maxCutsPerSegment) {
+        bad.segCap.push(`${sid} 有 ${cuts.length} 切（上限 ${params.maxCutsPerSegment}）`);
+      }
 
       const h3 = String(seg?.h3Prompt ?? '');
       // H3 结构：首行对齐指令逐字对账（由分镜结构按 promptLang 推导），三字段按序，切点时刻逐个对
@@ -771,7 +784,7 @@ export function gateReport(board, ctx = {}) {
   const NO_RECIPE = '本批分镜没有引用配方';
 
   add('coverage', '剧本节拍被恰好一次、按顺序、连续认领（分镜级）', bad.coverage.length === 0, script ? bad.coverage.join('；') : SKIP_SCRIPT);
-  add('segment-cap', `每段 0 < 总秒数 ≤ ${params.maxSegmentSeconds}（一次生成的上限）`, eps.length > 0 && bad.segCap.length === 0, bad.segCap.join('；'));
+  add('segment-cap', `每段 0 < 总秒数 ≤ ${params.maxSegmentSeconds}${params.maxCutsPerSegment > 0 ? `、≤ ${params.maxCutsPerSegment} 切` : ''}（一次生成的上限）`, eps.length > 0 && bad.segCap.length === 0, bad.segCap.join('；'));
   add('cut-length', `每个分镜 ${params.minCutSeconds}–${params.maxCutSeconds} 秒——短剧的注意力节奏`, eps.length > 0 && bad.cutLen.length === 0, bad.cutLen.join('；'));
   add('dialogue-fit', '认领节拍的台词装得进分镜秒数', bad.fit.length === 0, script ? bad.fit.join('；') : SKIP_SCRIPT);
   add('ep-duration', `每集总时长在剧本目标 ±${Math.round(params.tolerance * 100)}% 内`, bad.duration.length === 0, script ? bad.duration.join('；') : SKIP_SCRIPT);
@@ -855,9 +868,12 @@ export function validateStoryboard(board, ctx = {}) {
 /* seed — 从 script.json 确定性预填                                      */
 /* ------------------------------------------------------------------ */
 
-export function seedFromScript(script, epRange = null, aspectRatio = '16:9') {
+export function seedFromScript(script, epRange = null, aspectRatio = '16:9', profile = null) {
   if (!ASPECT_RATIOS.has(aspectRatio)) {
     throw new Error(`aspectRatio 只能是 16:9 或 9:16，实际是「${aspectRatio}」`);
+  }
+  if (profile && !PROFILES[profile]) {
+    throw new Error(`参数档只能是 ${Object.keys(PROFILES).join(' / ')}，实际是「${profile}」`);
   }
   const expanded = expandScript(script);
   const inRange = (n) => !epRange || (n >= epRange[0] && n <= epRange[1]);
@@ -883,7 +899,12 @@ export function seedFromScript(script, epRange = null, aspectRatio = '16:9') {
       })),
     });
   }
-  return { source: script?.source ?? '', aspectRatio, episodes };
+  return {
+    source: script?.source ?? '',
+    aspectRatio,
+    ...(profile ? { profile, params: { ...PROFILES[profile] } } : {}),
+    episodes,
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -904,6 +925,24 @@ export function seedFromScript(script, epRange = null, aspectRatio = '16:9') {
  * @param opts.sheetExists  设定图文件名 → 是否找得到（Seedance 参考图路径用）
  * @param opts.names        { scene, char, prop } → 显示名；opts.constraints 全局约束
  */
+/**
+ * 一格分镜图该挂的设定图：场景（必挂）→ 画内角色 → 画内道具，按这个顺序编号。
+ * 文件名与报告、Seedance 包同一规则：<slug(名字)>-sheet.png。
+ */
+export function frameRefs(sceneId, cut, names = {}) {
+  const nm = {
+    scene: names.scene ?? ((id) => id),
+    char: names.char ?? ((id) => id),
+    prop: names.prop ?? ((id) => id),
+  };
+  const ref = (kind, name) => ({ kind, name, file: `${slug(name)}-sheet.png` });
+  const out = [];
+  if (sceneId) out.push(ref('scene', nm.scene(sceneId)));
+  for (const id of new Set(cut?.characters ?? [])) if (id !== 'VO') out.push(ref('character', nm.char(id)));
+  for (const id of new Set(cut?.props ?? [])) out.push(ref('prop', nm.prop(id)));
+  return out;
+}
+
 export function exportPack(
   board,
   script,
@@ -948,13 +987,23 @@ export function exportPack(
       const pictures = (seg.cuts ?? []).map((_, i) => `${prefix}${seg.id}/f${i + 1}.png`);
       const missing = pictures.filter((rel) => !imageExists(rel));
       missingTotal += missing.length;
+      // 每张分镜图的出图材料：画面提示词 + 该挂的设定图（挂图合同见 references/frame.md）。
+      // 执行层只读 manifest 就能出图，不必再读 art/cast/script
+      const sceneId = expanded.get(ep.ep)?.scenes?.[seg.sceneIndex - 1]?.sceneId ?? null;
+      const frames = (seg.cuts ?? []).map((cut, i) => ({
+        picture: pictures[i],
+        prompt: cut?.frame ?? '',
+        refs: frameRefs(sceneId, cut, names),
+      }));
       manifest.push({
         segment: seg.id,
         seconds: segSeconds(seg),
         cuts: (seg.cuts ?? []).length,
         cutStarts: cutStarts(seg.cuts),
+        aspectRatio: boardAspect(board),
         prompt: `${prefix}${seg.id}/prompt.md`,
         pictures,
+        frames,
         missing,
       });
     }
@@ -1846,6 +1895,7 @@ const USAGE = `novel-storyboard.mjs — novel-storyboard skill 的确定性工�
 
   seed <script.json> [--eps 1-3]              从剧本预填节拍工作底稿（打印到 stdout）
          [--aspect 16:9|9:16]                 正式画幅字段（默认 16:9）
+         [--profile h3-local]                 参数档：本地 H3 只用首帧——一段一切、单段 ≤ 5 秒
   validate <sb.json> --script <script.json>   校验；有违规逐条打印并 exit 1
            [--outline] [--cast] [--art]       outline/cast 查提示词人名；art 只管显示名字
            [--shots <卡片目录>]                挂载镜头配方卡库，开 shot-recipe 门（不给就跳过）
@@ -1925,16 +1975,17 @@ function main(argv) {
 
   if (cmd === 'seed') {
     const [path] = rest;
-    if (!path) throw new Error('使用方法：seed <script.json> [--eps 1-3] [--aspect 16:9|9:16]');
+    if (!path) throw new Error('使用方法：seed <script.json> [--eps 1-3] [--aspect 16:9|9:16] [--profile h3-local]');
     const range = flag(rest, '--eps');
     const aspectRatio = flag(rest, '--aspect', '16:9');
+    const profile = flag(rest, '--profile', null);
     let epRange = null;
     if (range) {
       const m = String(range).match(/^(\d+)-(\d+)$/) ?? String(range).match(/^(\d+)$/);
       if (!m) throw new Error('--eps 形如 3 或 1-6');
       epRange = m[2] ? [Number(m[1]), Number(m[2])] : [Number(m[1]), Number(m[1])];
     }
-    console.log(JSON.stringify(seedFromScript(readJson(path), epRange, aspectRatio), null, 2));
+    console.log(JSON.stringify(seedFromScript(readJson(path), epRange, aspectRatio, profile), null, 2));
     return;
   }
 
